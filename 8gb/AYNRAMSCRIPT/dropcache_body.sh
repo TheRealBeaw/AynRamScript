@@ -52,6 +52,8 @@ FOLDERF=$DIR/dropcache.folder     # the folder the script was started from (drop
 # second process, see findapp_ps).
 # The default is DroidDeck. More can be listed in dropcache.conf.
 APPS=com.droiddeck.launcher
+FRONTEND=                         # optional launch hints from one Android package
+frontend_pid=
 # Android keeps the process of an app nobody is using as "cached", and may start one
 # that way right after a boot. Its oom_score_adj is this or higher (900 to 999); such a
 # process does not count as an open app. A game being played is at 0, one shown on the
@@ -258,7 +260,7 @@ count_offline_blocks() {
 is_number() { case $1 in ''|*[!0-9]*) return 1 ;; esac; [ ${#1} -le 5 ]; }
 
 # Reads KEY=VALUE lines from dropcache.conf. The file is never run as a script: only the
-# keys listed here are accepted, and only digits (package names for APPS, normal or movable
+# keys listed here are accepted, and only digits (package names for APPS and FRONTEND, normal or movable
 # for PLUS_ZONE, 0 or 1 for PLUS_RESTORE, on or off for AUTOSTART, WINDOW and NOTIFY, layer
 # for MENU) as values.
 read_config() {
@@ -276,6 +278,12 @@ read_config() {
     value=${value#"${value%%[! ]*}"}; value=${value%"${value##*[! ]}"}
     ok=1
     case $key in
+      FRONTEND)
+        case $value in
+          .*|*.|*..*|*[!A-Za-z0-9._]*) ok=0 ;;
+          *.*) FRONTEND=$value ;;
+          *) ok=0 ;;
+        esac ;;
       APPS)
         case $value in
           ''|*[!A-Za-z0-9._,\ ]*) ok=0 ;;
@@ -584,6 +592,7 @@ cleanup() {
   trap : INT TERM HUP
   [ -n "$off_block" ] && { echo "$off_back" > "$MEMSYS/memory$off_block/state"; } 2>/dev/null
   off_block=
+  stop_frontend
   restore_on_exit
   if [ -n "$watch_pid" ]; then
     pkill -P "$watch_pid" 2>/dev/null
@@ -661,6 +670,42 @@ watch_note() {
   done
 }
 
+# A frontend can ask for an early app check. Only the close event matters. Never open
+# the marker or use its contents. The .000 suffix distinguishes the idle sleep from
+# active checks, retries and the sleeps used while moving RAM.
+watch_frontend() {
+  inotifyd - "$1:w" 2>/dev/null | while read -r event path name; do
+    [ "$event" = w ] && [ "$path" = "$1" ] && [ "$name" = "$marker" ] || continue
+    # The frontend may signal just before the app shows up in ps. Retry only if
+    # the worker has already gone back to idle.
+    for delay in 0.10 0.35 0.75; do
+      sleep "$delay"
+      pkill -P "$$" -f '^sleep [0-9]+[.]000$' 2>/dev/null || break
+    done
+  done
+}
+
+start_frontend() {
+  [ -n "$FRONTEND" ] && [ -n "$KSH_VERSION" ] || return 0
+  command -v inotifyd >/dev/null 2>&1 && command -v pkill >/dev/null 2>&1 || return 0
+  files=/data/user/0/$FRONTEND/files
+  [ -d "$files" ] && [ ! -L "$files" ] || return 0
+  marker=.aynram-wake
+  [ "$PLUS" = 1 ] && marker=.aynram-wake-plus
+  watch_frontend "$files" &
+  frontend_pid=$!
+}
+
+stop_frontend() {
+  # The directory can disappear (e.g. on uninstall). Do not signal a reused pid.
+  if [ -n "$frontend_pid" ] && grep -q "^PPid:[[:space:]]*$$\$" "/proc/$frontend_pid/status" 2>/dev/null; then
+    pkill -P "$frontend_pid" 2>/dev/null
+    kill "$frontend_pid" 2>/dev/null
+    wait "$frontend_pid" 2>/dev/null
+  fi
+  frontend_pid=
+}
+
 # ---- 9. The main loop -----------------------------------------------------------------
 main() {
   if [ ! -r "$TUNEF" ]; then
@@ -705,6 +750,8 @@ main() {
   kept_kb=0; last_drop=-100000; drops=0; failed=0
   cache_at_drop_kb=0; last_freed_kb=$REREAD_KB       # no drop yet, nothing to compare with
   last_beat=-100000; beat_total=0
+  idle_due=0
+  start_frontend
 
   while :; do
     if [ -f "$STOP" ]; then
@@ -734,6 +781,14 @@ main() {
         restore_in=2; restore_why="$seen_name closed"
       fi
       seen_pid=; last_pass=0
+      # An early check that found nothing must not advance the Plus restore counters.
+      if [ "$idle_due" -gt 0 ]; then
+        remaining=$((idle_due - SECONDS))
+        if [ "$remaining" -gt 0 ]; then
+          nap "$remaining.000"
+          continue
+        fi
+      fi
       # plus gives the RAM back one check after the app closed, once the app's own memory
       # is freed, and tries refused blocks again now and then (see restore_now).
       if [ $restore_in -gt 0 ]; then
@@ -743,10 +798,16 @@ main() {
         restore_retry_in=$((restore_retry_in - 1))
         [ $restore_retry_in -eq 0 ] && restore_now retry
       fi
-      nap $IDLE_POLL
+      if [ -n "$frontend_pid" ]; then
+        idle_due=$((SECONDS + IDLE_POLL))
+        nap "$IDLE_POLL.000"
+      else
+        nap $IDLE_POLL
+      fi
       continue
     fi
 
+    idle_due=0
     if [ "$seen_pid" != "$app_pid" ]; then          # the app was just (re)started
       seen_pid=$app_pid; seen_name=$app_name; last_pass=0
       restore_in=0; restore_retry_in=0

@@ -111,6 +111,14 @@ The script can't do anything about the two in the middle, so it works on the fir
 
 The rest of the time it sleeps and checks every 30 seconds whether one of the apps has been opened.
 
+### Optional launch signals from game frontends
+
+To check sooner after a game launch, set `FRONTEND=com.example.frontend` in `dropcache.conf` to the package name of a frontend that supports this feature, then restart the script. Keep the games or emulators in `APPS`. The frontend must have its files directory in place when the script starts (primary Android user). Leave the line out for the usual polling alone.
+
+Frontend developers can open and close an empty file in the app's internal `filesDir` after a successful launch. Use `.aynram-wake` for Basic or `.aynram-wake-plus` for Plus. Reuse the file on each launch. No shared storage, game details or root access are needed by the frontend.
+
+The worker watches for a close after writing with Android's `inotifyd`. It never reads the file. A matching event can interrupt the idle wait so the script checks `APPS` again. The normal polling interval remains the fallback. The signal cannot select a mode or change memory thresholds.
+
 ## What has been tested
 
 I test every version on my own AYN Thor Max (16 GB, Android 13, firmware `Thor_V1.0.0.492` since 9.2, `Thor_V1.0.0.377` before). The longest logged session there was about three hours of UNBEATABLE through DroidDeck with plus on (in the Movable zone, as up to 8.1), and Android did not close it once. Without the script the same game kept getting closed on loading screens. Installing, restarting, stopping, the report, autostart across a reboot, the menu and the notification were checked on that device too.

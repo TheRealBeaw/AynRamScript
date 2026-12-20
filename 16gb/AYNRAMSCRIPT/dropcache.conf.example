@@ -9,6 +9,10 @@
 # is a made-up example. The menu writes this line for you.
 #APPS=com.droiddeck.launcher,com.example.other
 
+# Optional: package of a game frontend that sends launch signals (primary user only).
+# Keep the games or emulators in APPS above. See the README for the marker names.
+#FRONTEND=com.example.frontend
+
 # Start by itself after every reboot: on or off. The menu writes this line for you.
 #AUTOSTART=on
 
